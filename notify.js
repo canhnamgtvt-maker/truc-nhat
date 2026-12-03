@@ -16,8 +16,8 @@ const REPLACEMENT_PERSON = (process.env.REPLACEMENT_PERSON || '').trim();
 
 let CHAT_ID = (process.env.ZALO_CHAT_ID || data.chatId || '').trim();
 
-// NGÀY BẮT ĐẦU CHẠY CHÍNH THỨC
-const OFFICIAL_START_DATE = data.startDate || '01/12/2026';
+// NGÀY BẮT ĐẦU NHẮC LỊCH TRỰC NHẬT (Tạm dừng trực nhật đến 01/02/2030)
+const DUTY_START_DATE = '01/02/2030';
 
 function getVNDate() {
   const now = new Date();
@@ -183,6 +183,17 @@ async function sendZaloMessage(text) {
   }
 }
 
+function saveDataFile() {
+  data.chatId = CHAT_ID;
+  data.repo = GITHUB_REPO;
+  if (GH_TOKEN) {
+    data.ghKey = encodeSecret(GH_TOKEN);
+  }
+  data.updatedAt = Date.now();
+  fs.writeFileSync(dataPath, JSON.stringify(data, null, 2), 'utf8');
+  console.log("✅ Đã lưu trạng thái vào data.json thành công!");
+}
+
 async function run() {
   if (!BOT_TOKEN) {
     console.error("❌ LỖI: Chưa có ZALO_BOT_TOKEN trong mục Secrets!");
@@ -209,20 +220,11 @@ async function run() {
   const currentMonthKey = `${monthOfYear}/${today.getFullYear()}`;
   const total = data.members.length;
 
-  // KIỂM TRA NGÀY BẮT ĐẦU CHÍNH THỨC (01/12/2026)
-  const startDateObj = parseDateVN(OFFICIAL_START_DATE);
-  if (ACTION_MODE === 'normal' && startDateObj && todayZero < startDateObj) {
-    console.log(`⏳ Hệ thống được hẹn bắt đầu từ ngày ${OFFICIAL_START_DATE}. Hôm nay là ${todayStr}, Bot tạm nghỉ!`);
-    return;
-  }
-
-  let isDataChanged = false;
-
-  // Nhận diện khung giờ nhắc Đảng phí (từ 8h00 sáng ngày 05 hàng tháng trở đi)
+  // Nhận diện khung giờ nhắc Đảng phí (khoảng 09h00 sáng ngày 05 hàng tháng)
   const isPartyFeeTime = (SCHEDULE_CRON === '53 1 5 * *') || (SCHEDULE_CRON === '7 2 5 * *') || (dayOfMonth === 5 && currentHour >= 8);
 
   // =========================================================================
-  // LUỒNG 1: NHẮC NỘP ĐẢNG PHÍ (KHOẢNG 09h00 SÁNG NGÀY 05 HÀNG THÁNG)
+  // LUỒNG 1: NHẮC NỘP ĐẢNG PHÍ (VẪN CHẠY ĐỊNH KỲ BÌNH THƯỜNG NGÀY 05 HÀNG THÁNG)
   // =========================================================================
   if ((ACTION_MODE === 'normal' && isPartyFeeTime && data.lastPartyFeeMonth !== currentMonthKey) || ACTION_MODE === 'test_party_fee') {
     const danhSachCauNhac = [
@@ -242,14 +244,14 @@ async function run() {
 
     if (ACTION_MODE === 'normal') {
       data.lastPartyFeeMonth = currentMonthKey;
-      isDataChanged = true;
+      saveDataFile(); // Lưu chốt khóa tháng ngay lập tức để không bao giờ gửi lặp
     } else if (ACTION_MODE === 'test_party_fee') {
       return;
     }
   }
 
   // =========================================================================
-  // LUỒNG 2: PHÂN CÔNG TRỰC NHẬT (SÁNG HÀNG NGÀY HOẶC KHI BẤM ĐỔI CA)
+  // LUỒNG 2: PHÂN CÔNG TRỰC NHẬT (TẠM DỪNG ĐẾN NGÀY 01/02/2030)
   // =========================================================================
   let message = '';
 
@@ -294,42 +296,36 @@ async function run() {
              + `🌐 Xem bảng lịch cập nhật: ${data.webAppUrl}`;
 
     await sendZaloMessage(message);
-    isDataChanged = true;
+    saveDataFile();
 
   } else {
+    // CHỐT TẠM DỪNG LỊCH TRỰC NHẬT ĐẾN NGÀY 01/02/2030
+    const dutyStartDateObj = parseDateVN(DUTY_START_DATE);
+    if (ACTION_MODE === 'normal' && dutyStartDateObj && todayZero < dutyStartDateObj) {
+      console.log(`⏳ Lịch trực nhật đang tạm dừng đến ngày ${DUTY_START_DATE}. Hôm nay (${todayStr}) bỏ qua phần trực nhật!`);
+      return;
+    }
+
     // Chốt khóa: Nếu hôm nay đã gửi thông báo trực nhật rồi thì dừng ngay
     if (ACTION_MODE === 'normal' && data.lastRunDate === todayStr) {
       console.log(`⛔ Hôm nay (${todayStr}) Bot đã gửi thông báo trực nhật lúc sáng rồi. Tự động chặn gửi lặp lại!`);
-      if (isDataChanged) {
-        data.updatedAt = Date.now();
-        fs.writeFileSync(dataPath, JSON.stringify(data, null, 2), 'utf8');
-      }
       return;
     }
 
     // Kiểm tra Thứ Bảy, Chủ Nhật hoặc Ngày lễ
     if (dayOfWeek === 0 || dayOfWeek === 6) {
       console.log(`Hôm nay là cuối tuần (${todayStr}), bỏ qua phần trực nhật.`);
-      if (isDataChanged) {
-        data.updatedAt = Date.now();
-        fs.writeFileSync(dataPath, JSON.stringify(data, null, 2), 'utf8');
-      }
       return;
     }
 
     if (isHoliday(today, data.holidays)) {
       console.log(`Hôm nay là ngày nghỉ lễ/nghỉ bù (${todayStr}), tự động bảo lưu lượt trực.`);
-      if (isDataChanged) {
-        data.updatedAt = Date.now();
-        fs.writeFileSync(dataPath, JSON.stringify(data, null, 2), 'utf8');
-      }
       return;
     }
 
-    // Xử lý nhảy lượt trực:
-    // Nếu lần chạy trước đó là bản chạy thử trước ngày 01/12/2026 -> Đặt lại về người đầu tiên (currentIndex = 0)
+    // Xử lý nhảy lượt trực khi bắt đầu lại từ ngày 01/02/2030
     const lastRunObj = parseDateVN(data.lastRunDate);
-    if (!lastRunObj || (startDateObj && lastRunObj < startDateObj)) {
+    if (!lastRunObj || (dutyStartDateObj && lastRunObj < dutyStartDateObj)) {
       data.currentIndex = 0;
       data.swappedInfo = null;
     } else if (data.lastRunDate !== todayStr) {
@@ -358,19 +354,7 @@ async function run() {
 
     await sendZaloMessage(message);
     data.lastRunDate = todayStr;
-    isDataChanged = true;
-  }
-
-  if (isDataChanged) {
-    data.chatId = CHAT_ID;
-    data.repo = GITHUB_REPO;
-    if (GH_TOKEN) {
-      data.ghKey = encodeSecret(GH_TOKEN);
-    }
-    data.updatedAt = Date.now();
-
-    fs.writeFileSync(dataPath, JSON.stringify(data, null, 2), 'utf8');
-    console.log("✅ Đã lưu trạng thái vào data.json thành công!");
+    saveDataFile();
   }
 }
 
